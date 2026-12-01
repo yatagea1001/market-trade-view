@@ -1934,6 +1934,8 @@ public:
 #include "implot.h"
 #include "Candle.h"
 #include "MTFHelper.h"
+#include "IndicatorRegistry.h"  // 🔥 auto-registration: label+bikin instance (lihat header-nya)
+#include "SignalHub.h"          // 🔥 auto-pause replay: lapor signal 1 baris (SIGNAL_NOTIFY)
 
 // ════════════════════════════════════════════════════════════════
 //  📖 INDICATOR RENDERING PATTERN — WAJIB BACA SEBELUM BIKIN INDICATOR BARU
@@ -2965,6 +2967,23 @@ void ClearIndicators();
 void RecalculateAllIndicators(const std::vector<Candle>& currentCandles);
 
 // ==========================================================
+// 🔥 AUTO-REGISTRY — indikator yang didefinisikan di FILE INI.
+// Label = persis nama yang tampil di UI list. urutan di sini =
+// urutan tampil di UI. (Yang dari header lain — TA/SMC/dll —
+// registrasi-nya ada di bagian bawah header masing-masing.)
+// ==========================================================
+AUTO_REGISTER_INDICATOR(SMA,       "Moving Average (SMA)",
+    new SMAIndicator(14, ImVec4(1, 0.8f, 0.2f, 1)))
+AUTO_REGISTER_INDICATOR(EMA,       "Moving Average (EMA)",
+    new EMAIndicator(14, ImVec4(1, 0.5f, 0.1f, 1)))
+AUTO_REGISTER_INDICATOR(RSI,       "Relative Strength Index (RSI)",
+    new RSIIndicator(14, ImVec4(0, 1, 1, 1)))
+AUTO_REGISTER_INDICATOR(Bollinger, "Bollinger Indicator",
+    new BollingerIndicator(20, 2.0))
+AUTO_REGISTER_INDICATOR(Volume,    "Volume",
+    new VolumeIndicator(0, ImVec4(0.2f, 0.8f, 0.2f, 0.6f)))
+
+// ==========================================================
 // TA-LIB INDICATORS (MACD, Stoch, ATR, ADX, CCI, WilliamsR,
 //  MFI, ROC, OBV, Supertrend)
 // ==========================================================
@@ -3013,6 +3032,12 @@ void RecalculateAllIndicators(const std::vector<Candle>& currentCandles);
 //    - Pakai ChartDrawKit → MTF + replay + clipping otomatis
 // ==========================================================
 #include "SessionSweep_Indicator.h"
+
+// ==========================================================
+// VWAP ADAPTIVE TREND STOP — port C++ murni MQL5 #24692
+// (Allan Munene Mutiiria) — indikator BAWAAN, tanpa DSL
+// ==========================================================
+#include "VWAP_TrendStop_Indicator.h"
 
 // ==========================================================
 // CUSTOM SCRIPT INDICATOR — User-defined formula via DSL
@@ -3079,15 +3104,29 @@ public:
                               return new TrendSignalIndicator();
         if (n == "session sweep" || n == "sessionsweep" || n == "session")
                               return new SessionSweepIndicator();
+        if (n == "vwap trend stop" || n == "vwaptrendstop" || n == "vts")
+                              return new VWAPTrendStopIndicator();
         if (n == "custom script" || n == "customscript" || n == "custom")
                               return new CustomScriptIndicator();
+
+        // 🔥 AUTO-REGISTRY fallback: nama gak ketemu di chain manual →
+        // coba match label UI (lowercase), mis. "vwap adaptive trend
+        // stop". Indikator baru (yang daftar lewat AUTO_REGISTER_INDICATOR)
+        // otomatis bisa dibikin by-name TANPA edit factory ini.
+        {
+            for (const auto& e : IndicatorRegistry::Get().List()) {
+                if (IndicatorRegistry::Lower(e.label) == n)
+                    return e.create();
+            }
+        }
 
         return nullptr;
     }
 
-    // List semua nama indicator yang di-support (untuk UI/debug)
+    // List semua nama indicator yang di-support (untuk UI/debug):
+    // chain manual di atas + label registry otomatis (dedup)
     static std::vector<std::string> GetSupportedNames() {
-        return {
+        std::vector<std::string> names = {
             "sma", "ema", "rsi", "bb", "bollinger",
             "macd", "stochastic", "stoch",
             "atr", "adx", "cci", "williams", "williamsr",
@@ -3095,8 +3134,16 @@ public:
             "smc", "sniperpro", "stc cross",
             "flag pattern", "trend signal",
             "session sweep",
+            "vwap trend stop",
             "custom script"
         };
+        for (const auto& e : IndicatorRegistry::Get().List()) {
+            std::string l = IndicatorRegistry::Lower(e.label);
+            bool dup = false;
+            for (const auto& nm : names) if (nm == l) { dup = true; break; }
+            if (!dup) names.push_back(l);
+        }
+        return names;
     }
 };
 
