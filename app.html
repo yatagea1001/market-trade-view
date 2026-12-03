@@ -299,10 +299,62 @@ button:hover { background: #008ccb; }
     <canvas class="emscripten" id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
 
 <script>
+    // ═══════════════════════════════════════════════════════════════
+    //  🔥 WASM BUILD VERSION — ANTI MIXED-CACHE CRASH
+    //  dist/index.js + index.wasm + index.data = SATU KESATUAN build.
+    //  Kalau browser/SW cache index.js LAMA tapi index.data BARU → offset
+    //  font times.ttf ngaco → crash stbtt_GetFontOffsetForIndex().
+    //  Solusi: 3 file dist di-stamp query sama (?v=...) → tiap rebuild
+    //  dapat URL baru → cache lama otomatis bypass, ketiganya selalu
+    //  ter-fetch sebagai PAKET KONSISTEN dari satu build.
+    //  ⚠️ SETIAP REBUILD C++: jalankan bump_wasm_version.py
+    //     (auto-hash 3 file dist → update string ini + tag <script> di bawah)
+    // ═══════════════════════════════════════════════════════════════
+    window.WASM_BUILD_VERSION = '29.2.21-12856c69';
+
+    // ── SELF-HEAL: safety net kalau crash tetap terjadi (cache racun) ──
+    // Purge semua cache + unregister SW + reload SEKALI per sesi tab.
+    // Guard sessionStorage = anti infinite reload loop.
+    window.mtvWasmSelfHeal = function(reason) {
+        var doReload = function() { location.reload(); };
+        try {
+            if (sessionStorage.getItem('mtv_wasm_selfheal')) {
+                console.warn('[SELF-HEAL] Sudah dicoba sesi ini — skip. ' +
+                    'Tutup tab & buka lagi untuk reset. Penyebab: ' +
+                    sessionStorage.getItem('mtv_wasm_selfheal'));
+                return;
+            }
+            sessionStorage.setItem('mtv_wasm_selfheal', String(reason));
+        } catch (e) { doReload(); return; }  // private mode: reload langsung
+        console.warn('[SELF-HEAL] WASM mixed-cache terdeteksi → purge cache + reload sekali...');
+        var purge = ('caches' in window)
+            ? caches.keys().then(function (keys) {
+                  return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+              })
+            : Promise.resolve();
+        purge.catch(function(){}).then(function () {
+            var swp = ('serviceWorker' in navigator)
+                ? navigator.serviceWorker.getRegistrations().then(function (rs) {
+                      return Promise.all(rs.map(function (r) { return r.unregister(); }));
+                  })
+                : Promise.resolve();
+            swp.catch(function(){}).then(doReload);
+        });
+    };
+
     var Module = {
         locateFile: function(path, prefix) {
-            if (path.endsWith('.data') || path.endsWith('.wasm')) return 'dist/' + path;
+            // Stamp versi ke index.wasm & index.data → URL beda tiap build
+            // → SW/HTTP cache key berubah → selalu fetch paket build baru utuh.
+            // Harus SAMA dengan versi ?v= pada tag script engine di bawah!
+            if (path.endsWith('.data') || path.endsWith('.wasm')) {
+                return 'dist/' + path + '?v=' + window.WASM_BUILD_VERSION;
+            }
             return prefix + path;
+        },
+        onAbort: function(reason) {
+            // Emscripten abort (termasuk assertion stbtt font) → coba self-heal
+            try { window.mtvWasmSelfHeal('onAbort: ' + reason); } catch (e) {}
         },
         preRun: [],
         postRun: [],
@@ -383,9 +435,17 @@ button:hover { background: #008ccb; }
     Module.setStatus('ESTABLISHING CONNECTION...');
     
     window.onerror = function(event) {
+        // Deteksi crash WASM mixed-build (stbtt font / Aborted / RuntimeError)
+        // → coba self-heal: purge cache + reload sekali (guard anti-loop)
+        try {
+            var msg = (typeof event === 'string') ? event : String((event && event.message) || event);
+            if (/stbtt|Aborted|abort\(\)|RuntimeError/i.test(msg)) {
+                window.mtvWasmSelfHeal(msg.substring(0, 160));
+            }
+        } catch (e) {}
         var statusEl = document.getElementById('boot-status');
         if(statusEl) {
-            statusEl.innerText = "CRITICAL ERROR: HARDWARE NOT SUPPORTED OR CONNECTION FAILED.";
+            statusEl.innerText = "CRITICAL ERROR — MEMPERBAIKI CACHE OTOMATIS, MOHON TUNGGU...";
             statusEl.classList.add('error-text');
             var bar = document.getElementById('boot-bar');
             if (bar) { bar.style.background = '#ff0055'; bar.style.boxShadow = '0 0 15px #ff0055'; }
@@ -805,9 +865,11 @@ button:hover { background: #008ccb; }
 
 <!-- 🔥 BUNDLED INDICATORS — fetch indicators_json/ (web/GitHub) → register ke WASM -->
 <!-- Nambah indikator = upload 1 file JSON, TANPA rebuild WASM. Refresh manual: BundledIndicators.reload() -->
+<script src="web/bundled_indicators.js"></script>
 
-
-<script src="dist/index.js"></script>
+<!-- ?v= HARUS SAMA dengan window.WASM_BUILD_VERSION di atas (Module config).
+     Jangan edit manual satu saja — pakai bump_wasm_version.py biar sinkron otomatis. -->
+<script src="dist/index.js?v=29.2.21-12856c69"></script>
 <script src="web/jarvis_chat.js"></script>
 
 <!-- 🤖 JARVIS JS TOOLBAR OVERLAY — MODULAR (v3) — loads setelah WASM siap -->
@@ -830,7 +892,7 @@ button:hover { background: #008ccb; }
 <script src="web/jarvis_toolbar/sync/position-sync.js?v=8"></script>
 <script src="web/jarvis_toolbar/sync/state-sync.js?v=8"></script>
 <script src="web/jarvis_toolbar/index.js?v=8"></script>
-<script src="web/bundled_indicators.js"></script>
+
 <script src="web/my_dev_logic.js"></script>
 <script src="web/ob_tutorial.js"></script>
 <script src="web/script_editor_bridge.js"></script>

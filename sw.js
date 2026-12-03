@@ -21,16 +21,16 @@
 // =============================================================
 
 const CACHE_VERSION   = 'mtv-cache-v1';
-// 🔥 STATIC bump v4 → v5 (V30 SENSORLAZY update):
-//    - web/websocket.js: PORT GAP-SENSOR ke base ON-DEMAND V29:
-//      sensor 5s pantau right-edge + gapFillUnified (auto-route + retry
-//      backoff + holdLive anti race KASUS 3A). BIN-GAP-BG & SNAPSHOT-GAP
-//      sekarang lewat jalur unified.
-//      ⚠️ preload semua part TETAP OFF (PLATFORM.BIN_PRELOAD=false) —
-//      data lama hanya diambil saat mesin minta (scroll kiri).
-//    - web/config.js: flag eksplisit BIN_PRELOAD / IDB_UPGRADE (default false).
-//    Bump HANYA static — binary/index/nav tetap v1 (file .bin tidak berubah).
-const STATIC_CACHE    = `mtv-cache-v6-static`;
+// 🔥 STATIC bump v6 → v7 (WASM MIXED-CACHE FIX):
+//    - Rule 5 static assets: tambah ekstensi .data → dist/index.data
+//      sekarang CACHE-FIRST (dulu jatuh ke network-first rule 6 → index.js
+//      LAMA dari SW cache + index.data BARU dari network = offset font
+//      ngaco → crash stbtt_GetFontOffsetForIndex di imgui_draw.cpp).
+//    - app.html: WASM_BUILD_VERSION stamp ?v= di dist/index.js + wasm + data
+//      → tiap rebuild dapat URL baru → cache trio selalu konsisten satu build.
+//    - NETWORK_ONLY_PATTERNS: tambah domain Firebase (fix "ServiceWorker
+//      mencegat permintaan" untuk Firestore Write/Listen channel).
+const STATIC_CACHE    = `mtv-cache-v7-static`;
 const BINARY_CACHE    = `${CACHE_VERSION}-binary`;
 const INDEX_CACHE     = `${CACHE_VERSION}-index`;
 const NAV_CACHE       = `${CACHE_VERSION}-nav`;
@@ -45,8 +45,9 @@ const PRECACHE_URLS = [
     './web/websocket.js'
 ];
 
-// Pattern URL yang GAK boleh di-cache (real-time API)
+// Pattern URL yang GAK boleh di-cache (real-time API + Firebase)
 const NETWORK_ONLY_PATTERNS = [
+    // ── Real-time market data ──
     'api.hyperliquid.xyz',
     'fapi.binance.com',
     'fstream.binance.com',
@@ -54,7 +55,18 @@ const NETWORK_ONLY_PATTERNS = [
     'finnhub.io',
     'api.frankfurter.app',
     'api.twelvedata.com',
-    'localhost:8765'  // VPS Python server (real-time)
+    'localhost:8765',  // VPS Python server (real-time)
+    // ── Firebase (Auth + Firestore + Storage) — JANGAN di-cache SW ──
+    // Tanpa ini SW intercept Firestore streaming channel (Write/Listen) →
+    // console: "ServiceWorker mencegat permintaan dan menjumpai kesalahan
+    // tidak diharapkan". Streaming channel gak boleh lewat cache sama sekali.
+    'firestore.googleapis.com',
+    'firebasestorage.googleapis.com',
+    'identitytoolkit.googleapis.com',
+    'securetoken.googleapis.com',
+    'firebaseinstallations.googleapis.com',
+    'www.googleapis.com',
+    'apis.google.com'
 ];
 
 // =============================================================
@@ -136,8 +148,14 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // ── 5. Static assets (js, css, wasm, fonts, png) → cache-first ─
-    if (/\.(js|css|wasm|woff2?|ttf|png|jpg|jpeg|svg|ico)$/i.test(url.pathname)) {
+    // ── 5. Static assets (js, css, wasm, DATA, fonts, png) → cache-first ─
+    // ⚠️ .data WAJIB di sini: dist/index.data harus cache-first sama seperti
+    // index.js & index.wasm — ketiganya SATU paket build Emscripten. Dulu
+    // .data jatuh ke network-first (rule 6) → bisa dapat index.data BARU dari
+    // network + index.js LAMA dari SW cache = offset font ngaco → crash
+    // stbtt_GetFontOffsetForIndex (imgui_draw.cpp). Cache key = full URL +
+    // query → URL ?v=<build> baru otomatis cache-miss = selalu paket konsisten.
+    if (/\.(js|css|wasm|data|woff2?|ttf|png|jpg|jpeg|svg|ico)$/i.test(url.pathname)) {
         event.respondWith(cacheFirst(req, STATIC_CACHE));
         return;
     }
