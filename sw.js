@@ -6,9 +6,12 @@
 //
 //  STRATEGI CACHE:
 //    1. data/*.bin (binary candle chunks) → CACHE-FIRST
-//       (file gak pernah berubah kecuali user regenerate via export_candles_binary.py)
-//    2. data/*_index.json → STALE-WHILE-REVALIDATE
-//       (index bisa update kalau ada part baru — kasih yang lama dulu, update di bg)
+//       URL .bin diberi suffix ?v=BINARY_DATA_VERSION oleh websocket.js →
+//       tiap bump versi = URL beda = cache-miss = fetch fresh otomatis.
+//    2. data/*_index.json → NETWORK-FIRST (V29.2.2 — dulu stale-while-revalidate)
+//       Network-first supaya deteksi binary update INSTANT di reload #1
+//       (websocket.js bandingkan generated_at dari index dgn localStorage).
+//       Offline → fallback ke cache lama.
 //    3. Static assets (.js, .css, .html, .wasm, fonts) → CACHE-FIRST
 //    4. External API (hyperliquid, binance, finnhub) → NETWORK-ONLY
 //       (jangan cache — real-time data)
@@ -16,8 +19,11 @@
 //       (supaya update HTML cepat terlihat, fallback ke cache kalau offline)
 //
 //  CARA INVALIDATE CACHE:
-//    Kalau kamu update .bin / .js, ganti CACHE_VERSION di bawah dari "v1" → "v2".
-//    Service Worker akan purge semua cache lama otomatis saat activate.
+//    - Binary update (candle baru): jalankan bump_binary_version.py → stamp
+//      window.BINARY_DATA_VERSION di app.html → URL .bin berubah → cache-miss.
+//      Plus: websocket.js kirim SW 'PURGE_BINARY_CACHE' untuk bersihkan cache lama.
+//    - WASM/JS update: ganti CACHE_VERSION di bawah dari "v1" → "v2".
+//      Service Worker akan purge semua cache lama otomatis saat activate.
 // =============================================================
 
 const CACHE_VERSION   = 'mtv-cache-v1';
@@ -142,9 +148,13 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // ── 4. _index.json → stale-while-revalidate ────────────────────
+    // ── 4. _index.json → network-first (V29.2.2 — dulu stale-while-revalidate)
+    //    Kenapa ganti: kalau binary update di server, SW tetap serve index LAMA
+    //    dari cache di reload #1 → deteksi update baru jalan di reload #2.
+    //    Network-first (~50ms localhost) → deteksi instant di reload pertama.
+    //    Offline → fallback ke cache lama (perilaku aman).
     if (url.pathname.endsWith('_index.json')) {
-        event.respondWith(staleWhileRevalidate(req, INDEX_CACHE));
+        event.respondWith(networkFirst(req, INDEX_CACHE));
         return;
     }
 

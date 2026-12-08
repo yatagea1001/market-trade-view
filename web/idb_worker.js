@@ -7,8 +7,15 @@
 //   Result: 60fps stabil, gak drop saat IDB write
 // ════════════════════════════════════════════════════════════════
 
-const DB_NAME = 'MarketTradeDB';
-const STORE = 'candles';
+// 🔥 FIX V28.2: Samakan dengan main thread (websocket.js)!
+//   DULU: worker nulis ke 'MarketTradeDB' store 'candles', padahal app baca
+//   dari 'TradingAppDB' store 'multi_candles' → SEMUA background save worker
+//   TIDAK PERNAH terbaca app (bukti: rebuild lazy load dapat 20.134 bar,
+//   padahal engine punya 7.382 + part 20.000 = 27.382 — 7.250 candle hasil
+//   save worker hilang → gap 18 hari di tengah chart).
+//   Fix: worker & main thread pakai DB + store + index yang SAMA.
+const DB_NAME = 'TradingAppDB';
+const STORE   = 'multi_candles';
 const CHUNK_SIZE = 5000;
 
 let db = null;
@@ -21,11 +28,16 @@ function openDB() {
         req.onerror = () => reject(req.error);
         req.onupgradeneeded = (e) => {
             const db = e.target.result;
+            // 🔥 FIX: schema disamakan persis dengan main thread (websocket.js):
+            //   keyPath ['symbol','time'] + index 'symbol_idx' (bukan 'symbol').
+            //   Kalau DB sudah ada di versi 2, event ini gak fire — aman.
             if (!db.objectStoreNames.contains(STORE)) {
                 const store = db.createObjectStore(STORE, { keyPath: ['symbol', 'time'] });
-                store.createIndex('symbol', 'symbol', { unique: false });
+                store.createIndex('symbol_idx', 'symbol', { unique: false });
                 store.createIndex('time', 'time', { unique: false });
             }
+            // Bersih-bersih store warisan kalau ada (sama kayak upgrade main thread)
+            if (db.objectStoreNames.contains('candles')) db.deleteObjectStore('candles');
         };
     });
 }
@@ -116,6 +128,25 @@ self.onmessage = async function(e) {
             self.postMessage({ type: 'ready' });
         } catch (e) {
             self.postMessage({ type: 'error', error: `Init error: ${e.message}` });
+        }
+    } else if (type === 'clear-all') {
+        // 🔥 V29.2.2: PURGE candles store saat binary update terdeteksi
+        // (websocket.js kirim saat BINARY_DATA_VERSION beda dgn localStorage).
+        // Tanpa ini, IDB simpan candle part lama → range-check skip di lazy
+        // load → 12.750 candle di part 11 baru (20.000) tidak akan masuk chart.
+        // Clear-all: mulai dari nol, IDB re-populate dari binary fresh.
+        try {
+            if (!db) db = await openDB();
+            const tx = db.transaction(STORE, 'readwrite');
+            const store = tx.objectStore(STORE);
+            await new Promise((resolve, reject) => {
+                const req = store.clear();
+                req.onsuccess = () => resolve();
+                req.onerror   = () => reject(req.error);
+            });
+            self.postMessage({ type: 'cleared' });
+        } catch (e) {
+            self.postMessage({ type: 'error', error: `clear-all error: ${e.message}` });
         }
     }
 };

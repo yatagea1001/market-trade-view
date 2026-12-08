@@ -310,7 +310,33 @@ button:hover { background: #008ccb; }
     //  ⚠️ SETIAP REBUILD C++: jalankan bump_wasm_version.py
     //     (auto-hash 3 file dist → update string ini + tag <script> di bawah)
     // ═══════════════════════════════════════════════════════════════
-    window.WASM_BUILD_VERSION = '29.2.21-12856c69';
+    window.WASM_BUILD_VERSION = '29.2.21-73734fe6';
+
+    // ═══════════════════════════════════════════════════════════════
+    // 🔥 BINARY DATA VERSION (V29.2.2 — separate from WASM build version)
+    //
+    //  MASALAH YANG DIFIX:
+    //    data/*_part*.bin di-cache SW cache-first (instant reload) TAPI
+    //    saat dev rebuild binary (export_candles_binary.py) + push ke
+    //    GitHub, browser TIDAK tahu binary update → pakai cache lama
+    //    selamanya → user kehilangan candle baru di part terbaru.
+    //
+    //  CARA KERJA (terpisah dari WASM build version):
+    //    1. Dev jalankan bump_binary_version.py (hash data/*_index.json)
+    //    2. Script stamp versi baru ke window.BINARY_DATA_VERSION di sini
+    //    3. websocket.js startup: bandingkan dgn localStorage.MTV_binDataVer
+    //       - BEDA → kirim SW PURGE_BINARY_CACHE + IDB clear-all +
+    //         reset loadedParts semua symbol (mulai dari nol)
+    //       - SAMA → pakai cache lama (instant reload)
+    //    4. fetchBinIndex/fetchBinPart append ?v=BINARY_DATA_VERSION →
+    //       URL beda tiap versi → SW cache-miss → fetch fresh dari server
+    //
+    //  ⚠️ SETIAP REBUILD BINARY: jalankan bump_binary_version.py
+    //     (auto-hash data/*_index.json → update string ini)
+    //  ⚠️ JANGAN pakai versi sama dengan WASM_BUILD_VERSION — keduanya
+    //     independen (WASM = fitur C++ baru, BINARY = candle baru).
+    // ═══════════════════════════════════════════════════════════════
+    window.BINARY_DATA_VERSION = 'bin-d20bcca0';  // diisi oleh bump_binary_version.py
 
     // ── SELF-HEAL: safety net kalau crash tetap terjadi (cache racun) ──
     // Purge semua cache + unregister SW + reload SEKALI per sesi tab.
@@ -869,7 +895,7 @@ button:hover { background: #008ccb; }
 
 <!-- ?v= HARUS SAMA dengan window.WASM_BUILD_VERSION di atas (Module config).
      Jangan edit manual satu saja — pakai bump_wasm_version.py biar sinkron otomatis. -->
-<script src="dist/index.js?v=29.2.21-12856c69"></script>
+<script src="dist/index.js?v=29.2.21-73734fe6"></script>
 <script src="web/jarvis_chat.js"></script>
 
 <!-- 🤖 JARVIS JS TOOLBAR OVERLAY — MODULAR (v3) — loads setelah WASM siap -->

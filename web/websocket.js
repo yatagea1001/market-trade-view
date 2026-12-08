@@ -1562,6 +1562,151 @@ function binCacheClearSymbol(symbol) {
     g_binChunkCache.delete(symbol);
 }
 
+// ═══════════════════════════════════════════════════════════════
+// 🔥 V29.2.2 — BINARY DATA VERSION GUARD (separate from WASM build)
+//   Deteksi binary update (candle baru) via window.BINARY_DATA_VERSION.
+//   Script bump_binary_version.py hash data/*_index.json → stamp versi
+//   ke app.html. Saat versi beda dgn localStorage.MTV_binDataVer:
+//     1. Purge SW BINARY_CACHE (postMessage ke sw.js)
+//     2. Purge IDB candles store (postMessage ke idb_worker)
+//     3. Reset g_binChunkState SEMUA symbol (loadedParts → mulai dari 0)
+//     4. Reset localStorage MTV_binChunkMeta_v1 (loadedParts semua symbol)
+//     5. Simpan MTV_binDataVer = versi baru
+//   Hasil: chart mulai fresh — fetch binary baru dari server, IDB kosong.
+// ═══════════════════════════════════════════════════════════════
+const BIN_DATA_VER_KEY = 'MTV_binDataVer';
+
+async function purgeAllBinaryState(reason) {
+    logWarn(`[BIN-VER] 🔄 Binary update detected → purge all binary state (${reason})`);
+
+    // 1. Purge SW BINARY_CACHE (.bin files) supaya fetch berikutnya dapat fresh
+    try {
+        if (navigator.serviceWorker?.controller) {
+            navigator.serviceWorker.controller.postMessage({ type: 'PURGE_BINARY_CACHE' });
+            logInfo('[BIN-VER] → SW PURGE_BINARY_CACHE dispatched');
+        }
+    } catch (e) { logWarn(`[BIN-VER] SW purge skip: ${e.message}`); }
+
+    // 2. Purge IDB candles store (background worker) supaya lazy load fresh
+    try {
+        if (typeof idbWorker !== 'undefined' && idbWorker) {
+            idbWorker.postMessage({ type: 'clear-all' });
+            logInfo('[BIN-VER] → idbWorker clear-all dispatched');
+        } else {
+            logWarn('[BIN-VER] idbWorker belum siap → IDB purge skip (binary fetch tetap jalan, IDB lama mungkin masih ada)');
+        }
+    } catch (e) { logWarn(`[BIN-VER] IDB purge skip: ${e.message}`); }
+
+    // 3. Reset g_binChunkState semua symbol + in-memory binCache
+    for (const sym of Object.keys(g_binChunkState)) {
+        binCacheClearSymbol(sym);
+        delete g_binChunkState[sym];
+    }
+    logInfo('[BIN-VER] → g_binChunkState + g_binChunkCache cleared');
+
+    // 4. Reset localStorage MTV_binChunkMeta_v1 (loadedParts semua symbol hilang)
+    try { localStorage.removeItem(BIN_META_KEY); } catch (e) {}
+    logInfo('[BIN-VER] → localStorage MTV_binChunkMeta_v1 purged');
+}
+
+/**
+ * Cek apakah binary data version berubah. Dipanggil dari onRuntimeInitialized
+ * (sebelum connectWS, sebelum load data) supaya purge terjadi dini.
+ * @returns {boolean} true kalau versi berubah (purge sudah dilakukan)
+ */
+async function checkBinaryVersion() {
+    // Versi kosong = dev belum jalankan bump_binary_version.py → skip guard
+    // (kompatibel dgn workflow lama, tidak ada purge, pakai cache biasa).
+    const newVer = (typeof window.BINARY_DATA_VERSION === 'string')
+        ? window.BINARY_DATA_VERSION : '';
+    if (!newVer) return false;
+
+    let oldVer = '';
+    try { oldVer = localStorage.getItem(BIN_DATA_VER_KEY) || ''; } catch (e) {}
+
+    if (oldVer === newVer) {
+        logInfo(`[BIN-VER] ✅ Binary version sama (${newVer}) → pakai cache`);
+        return false;
+    }
+
+    // 🔥 Versi beda → purge semua binary state, mulai fresh
+    await purgeAllBinaryState(`${oldVer || '(kosong)'} → ${newVer}`);
+    try { localStorage.setItem(BIN_DATA_VER_KEY, newVer); } catch (e) {}
+    logGood(`[BIN-VER] ✅ Binary version updated & persisted: ${newVer}`);
+    return true;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// 🔥 FIX LEAK V29.2.1 (opsi 1 — persist loadedParts):
+//   g_binChunkState HIDUP DI RAM SAJA → reload → loadedParts hilang →
+//   ensureBinChunkState init asumsi buta loadedParts=[parts] →
+//   lazy load coba part N-1 → range-check SKIP (overlap dgn data
+//   snapshot/IDB part yang sudah pernah diambil) → return [] dibaca
+//   "semua binary habis" → HL REST kosong (data terlalu tua) →
+//   g_noMoreHistory.add() → part N-2..1 TERKUNCI selamanya meski
+//   file .bin-nya masih ada di server.
+//
+//   Fix: persist {loadedParts, totalParts, allDone} per symbol ke
+//   localStorage (meta ~100 byte; sync; TIDAK menyentuh schema IDB
+//   / idb_worker.js → zero race, zero migration).
+// ═══════════════════════════════════════════════════════════════
+const BIN_META_KEY = 'MTV_binChunkMeta_v1';
+
+function binMetaLoad() {
+    try {
+        const raw = localStorage.getItem(BIN_META_KEY);
+        return raw ? JSON.parse(raw) : {};
+    } catch (e) {
+        // localStorage disabled (private mode / quota) → fallback in-memory (perilaku lama)
+        return {};
+    }
+}
+
+function binMetaSave(symbol) {
+    try {
+        const state = g_binChunkState[symbol];
+        if (!state) return;
+        // Normalisasi urutan — push() menghasilkan [11,10,9]; logic pakai Set jadi
+        // urutan tidak kritis, tapi data tersimpan yang konsisten memudahkan debug.
+        state.loadedParts.sort((a, b) => a - b);
+        const meta = binMetaLoad();
+        meta[symbol] = {
+            totalParts:  state.totalParts,
+            loadedParts: state.loadedParts,
+            allDone:     state.allDone,
+            savedAt:     Date.now()
+        };
+        localStorage.setItem(BIN_META_KEY, JSON.stringify(meta));
+    } catch (e) {
+        logWarn(`[BIN-META] save gagal (localStorage?): ${e.message}`);
+    }
+}
+
+/**
+ * Merge state in-memory dengan meta tersimpan (session sebelumnya).
+ * - loadedParts = UNION (part tersimpan ∪ part terbaru) — part terbaru
+ *   selalu dihitung "ada" karena chart/snapshot/IDB pasti render sampai newest.
+ * - Filter part di luar range 1..totalParts (kalau binary di-regenerate
+ *   dan jumlah part berubah).
+ * - allDone dihitung ulang dari panjang hasil union.
+ * @returns {boolean} true kalau meta tersimpan ditemukan & di-merge
+ */
+function _binMergeSavedMeta(uiSymbol) {
+    const state = g_binChunkState[uiSymbol];
+    if (!state) return false;
+    const saved = binMetaLoad()[uiSymbol];
+    if (!saved || !Array.isArray(saved.loadedParts) || !saved.loadedParts.length) return false;
+
+    const merged = new Set(state.loadedParts);
+    for (const p of saved.loadedParts) {
+        if (p >= 1 && p <= state.totalParts) merged.add(p);
+    }
+    state.loadedParts = [...merged].sort((a, b) => a - b);
+    state.allDone = state.loadedParts.length >= state.totalParts;
+    logInfo(`[BIN-META] ♻️ ${uiSymbol}: restore loadedParts=[${state.loadedParts}] dari localStorage (allDone=${state.allDone})`);
+    return true;
+}
+
 /**
  * Parse buffer MTVC (format binary candle) → array candle objects.
  * Header: 12 bytes (4 magic + 4 version uint32 + 4 count uint32)
@@ -1611,7 +1756,13 @@ function parseMTVCBuffer(buffer, label) {
  */
 async function fetchBinIndex(uiSymbol) {
     try {
-        const resp = await fetch(`data/${uiSymbol}_index.json`);
+        // 🔥 V29.2.2: append ?v=BINARY_DATA_VERSION supaya SW cache key berubah
+        // tiap versi (lihat sw.js: _index.json network-first + cacheFirst untuk .bin).
+        // Versi kosong (dev belum jalankan bump_binary_version.py) → URL murni,
+        // kompatibel dgn cache lama.
+        const v = (typeof window.BINARY_DATA_VERSION === 'string' && window.BINARY_DATA_VERSION)
+            ? `?v=${window.BINARY_DATA_VERSION}` : '';
+        const resp = await fetch(`data/${uiSymbol}_index.json${v}`);
         if (!resp.ok) return null;
         return await resp.json();
     } catch (e) {
@@ -1634,7 +1785,11 @@ async function fetchBinPart(uiSymbol, partNum, totalParts) {
         return cached;
     }
 
-    const fname = `data/${uiSymbol}_part${partNum}.bin`;
+    // 🔥 V29.2.2: append ?v=BINARY_DATA_VERSION → URL beda tiap versi →
+    // SW cache-miss → fetch fresh. Versi kosong → URL murni (kompatibel lama).
+    const v = (typeof window.BINARY_DATA_VERSION === 'string' && window.BINARY_DATA_VERSION)
+        ? `?v=${window.BINARY_DATA_VERSION}` : '';
+    const fname = `data/${uiSymbol}_part${partNum}.bin${v}`;
     logInfo(`[BIN-CHUNK] ⬇️ Fetching ${fname} (part ${partNum}/${totalParts})...`);
     try {
         const resp = await fetch(fname);
@@ -1714,7 +1869,9 @@ async function preloadBinaryChunks(uiSymbol, totalParts) {
                 break;
             }
 
-            const fname = `data/${uiSymbol}_part${p}.bin`;
+            const v2 = (typeof window.BINARY_DATA_VERSION === 'string' && window.BINARY_DATA_VERSION)
+                ? `?v=${window.BINARY_DATA_VERSION}` : '';
+            const fname = `data/${uiSymbol}_part${p}.bin${v2}`;
             try {
                 const resp = await fetch(fname);
                 if (!resp.ok) {
@@ -1909,12 +2066,21 @@ async function loadBinaryChunkNewest(uiSymbol) {
         allDone: (parts === 1)      // kalau hanya 1 part, sudah habis
     };
 
+    // 🔥 FIX LEAK (persist loadedParts): MERGE dengan meta tersimpan dari
+    //   session sebelumnya — JANGAN overwrite! Tanpa merge, binary TURBO path
+    //   reset state jadi [parts] saja → info "part N-1, N-2 sudah pernah
+    //   diambil (ada di IDB)" hilang → kebocoran lazy load pasca-reload
+    //   terulang lagi di path ini.
+    _binMergeSavedMeta(uiSymbol);
+
     showLoadingOverlay(`Loading ${uiSymbol} history...`, 10);
     const candles = await fetchBinPart(uiSymbol, parts, parts);
     if (!candles || candles.length === 0) return null;
 
     // Update oldest yang sudah di-load
     g_binChunkState[uiSymbol].oldestLoaded = candles[0].time;
+    // 🔥 FIX LEAK: persist init state (hasil merge part lama + part terbaru)
+    binMetaSave(uiSymbol);
 
     // 🔥 ON-DEMAND MODE: data lama TIDAK di-preload di background.
     //   Reload → render part terbaru (instant) → SELESAI. Gak ada fetch diam-diam
@@ -1961,6 +2127,16 @@ async function ensureBinChunkState(uiSymbol) {
         indexMeta: idx    // simpan untuk range check nanti
     };
     g_binChunkState[uiSymbol] = initState;
+
+    // 🔥 FIX LEAK (persist loadedParts): restore part yang sudah diambil dari
+    //   localStorage SEBELUM asumsi buta dipakai. Ini titik KUNCI pasca-reload
+    //   via snapshot path: tanpa restore, state=[parts] → lazy load coba part
+    //   N-1 → range-check SKIP (overlap dgn snapshot/IDB) → return [] dibaca
+    //   "binary habis" → REST kosong → g_noMoreHistory → part tua TERKUNCI.
+    if (_binMergeSavedMeta(uiSymbol)) {
+        // Normalisasi hasil union langsung disimpan (part terbaru ikut di-mark)
+        binMetaSave(uiSymbol);
+    }
     logInfo(`[BIN-CHUNK] 🆕 ${uiSymbol} state di-init (totalParts=${totalParts}, ` +
             `asumsi part ${totalParts} sudah di-IDB)`);
     return initState;
@@ -2003,6 +2179,7 @@ async function loadBinaryChunkOlder(uiSymbol, oldestTime) {
         // Part rusak / kosong → mark loaded supaya tidak loop forever
         state.loadedParts.push(targetPart);
         if (targetPart === 1) state.allDone = true;
+        binMetaSave(uiSymbol);   // 🔥 FIX LEAK: part rusak juga persist (gak dicoba ulang pasca-reload)
         return [];
     }
 
@@ -2016,6 +2193,7 @@ async function loadBinaryChunkOlder(uiSymbol, oldestTime) {
         if (partNewest >= oldestTime) {
             state.loadedParts.push(targetPart);
             if (targetPart === 1) state.allDone = true;
+            binMetaSave(uiSymbol);   // 🔥 FIX LEAK: hasil skip juga persist
             const partOldest = candles[0].time;
             logInfo(`[BIN-CHUNK] ${uiSymbol} part ${targetPart}: skipped (range ${new Date(partOldest*1000).toISOString().slice(0,10)} → ${new Date(partNewest*1000).toISOString().slice(0,10)} not older than oldestTime ${new Date(oldestTime*1000).toISOString().slice(0,10)})`);
             return [];
@@ -2025,6 +2203,7 @@ async function loadBinaryChunkOlder(uiSymbol, oldestTime) {
     state.loadedParts.push(targetPart);
     state.oldestLoaded = candles[0].time;
     if (targetPart === 1) state.allDone = true;
+    binMetaSave(uiSymbol);   // 🔥 FIX LEAK (inti opsi 1): part sukses diload → persist
 
     logGood(`[BIN-CHUNK] ✅ ${uiSymbol} part ${targetPart}: +${candles.length.toLocaleString()} candles`);
     return candles;
@@ -3846,6 +4025,17 @@ var Module = Module || {};
 Module.onRuntimeInitialized = async function() {
     logGood('[WASM] 🚀 RUNTIME INITIALIZED!');
     isWasmReady = true;
+
+    // 🔥 V29.2.2: Binary data version guard — purge SEMUA binary state (SW cache,
+    //   IDB, g_binChunkState, localStorage meta) kalau window.BINARY_DATA_VERSION
+    //   beda dgn localStorage.MTV_binDataVer. WAJIB di awal, sebelum load data,
+    //   supaya chart mulai dari binary fresh (bukan cache lama / IDB lama).
+    //   Versi kosong (dev belum bump) → no-op, kompatibel workflow lama.
+    try {
+        await checkBinaryVersion();
+    } catch (e) {
+        logWarn(`[BIN-VER] checkBinaryVersion skip: ${e.message} (lanjut pakai cache biasa)`);
+    }
 
     ['status','spinner','progress'].forEach(id => {
         const el = document.getElementById(id);
