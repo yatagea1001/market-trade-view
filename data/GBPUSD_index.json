@@ -1,12 +1,12 @@
 {
   "symbol": "GBPUSD",
   "timeframe": "M1",
-  "parts": 13,
-  "total_candles": 257265,
+  "parts": 14,
+  "total_candles": 279397,
   "chunk_size": 20000,
   "oldest_epoch": 1770413880,
-  "newest_epoch": 1793388240,
+  "newest_epoch": 1796360460,
   "oldest_date": "2026-02-06T21:38:00+00:00",
-  "newest_date": "2026-10-30T19:24:00+00:00",
-  "generated_at": "2026-10-30T19:32:29.519948+00:00"
+  "newest_date": "2026-12-04T05:01:00+00:00",
+  "generated_at": "2026-12-07T23:57:09.436929+00:00"
 }

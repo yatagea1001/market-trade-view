@@ -1,12 +1,12 @@
 {
   "symbol": "BTCUSDT",
   "timeframe": "M1",
-  "parts": 11,
-  "total_candles": 207250,
+  "parts": 13,
+  "total_candles": 256733,
   "chunk_size": 20000,
   "oldest_epoch": 1777985999,
-  "newest_epoch": 1793388240,
+  "newest_epoch": 1796637780,
   "oldest_date": "2026-05-05T12:59:59+00:00",
-  "newest_date": "2026-10-30T19:24:00+00:00",
-  "generated_at": "2026-10-30T19:32:16.572929+00:00"
+  "newest_date": "2026-12-07T10:03:00+00:00",
+  "generated_at": "2026-12-07T23:56:56.276165+00:00"
 }

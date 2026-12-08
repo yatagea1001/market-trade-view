@@ -1,12 +1,12 @@
 {
   "symbol": "AUDUSD",
   "timeframe": "M1",
-  "parts": 8,
-  "total_candles": 151026,
+  "parts": 9,
+  "total_candles": 171335,
   "chunk_size": 20000,
   "oldest_epoch": 1780463160,
-  "newest_epoch": 1793388240,
+  "newest_epoch": 1796360460,
   "oldest_date": "2026-06-03T05:06:00+00:00",
-  "newest_date": "2026-10-30T19:24:00+00:00",
-  "generated_at": "2026-10-30T19:32:33.388381+00:00"
+  "newest_date": "2026-12-04T05:01:00+00:00",
+  "generated_at": "2026-12-07T23:57:12.769915+00:00"
 }

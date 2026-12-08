@@ -1,12 +1,12 @@
 {
   "symbol": "XRPUSDT",
   "timeframe": "M1",
-  "parts": 5,
-  "total_candles": 86075,
+  "parts": 8,
+  "total_candles": 140200,
   "chunk_size": 20000,
   "oldest_epoch": 1786588440,
-  "newest_epoch": 1793388240,
+  "newest_epoch": 1796637780,
   "oldest_date": "2026-08-13T02:34:00+00:00",
-  "newest_date": "2026-10-30T19:24:00+00:00",
-  "generated_at": "2026-10-30T19:32:21.562372+00:00"
+  "newest_date": "2026-12-07T10:03:00+00:00",
+  "generated_at": "2026-12-07T23:57:02.192426+00:00"
 }
